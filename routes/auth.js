@@ -2,34 +2,43 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const nodemailer = require('nodemailer');
+const axios = require('axios'); // ✅ NEW
 const User = require('../models/User');
 const verifyToken = require('../middleware/authMiddleware');
 
 const otpStore = {};
 
-// ✅ Brevo SMTP (with timeout fix)
-const transporter = nodemailer.createTransport({
-  host: 'smtp-relay.brevo.com',
-  port: 587,
-  secure: false,
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS
-  },
-  connectionTimeout: 20000,
-  greetingTimeout: 20000,
-  socketTimeout: 20000
-});
+// ── Brevo API Email Function (NO SMTP) ─────────────────────────
+async function sendOTP(email, otp) {
+  try {
+    await axios.post(
+      "https://api.brevo.com/v3/smtp/email",
+      {
+        sender: {
+          name: "Secure Voting System",
+          email: process.env.EMAIL_USER
+        },
+        to: [{ email }],
+        subject: "Your Voting System OTP",
+        htmlContent: `
+          <h2>OTP Verification</h2>
+          <p>Your OTP is: <b>${otp}</b></p>
+          <p>This OTP is valid for 5 minutes.</p>
+        `
+      },
+      {
+        headers: {
+          "api-key": process.env.BREVO_API_KEY,
+          "Content-Type": "application/json"
+        }
+      }
+    );
 
-// Verify transporter
-transporter.verify((error) => {
-  if (error) {
-    console.error('Email transporter error:', error.message);
-  } else {
-    console.log('Email server ready ✅');
+    console.log("✅ OTP sent via Brevo API");
+  } catch (err) {
+    console.error("❌ Brevo API Error:", err.response?.data || err.message);
   }
-});
+}
 
 // ── Distance Function ─────────────────────────
 function euclideanDistance(d1, d2) {
@@ -57,9 +66,7 @@ router.post('/signup', async (req, res) => {
 
       const distance = euclideanDistance(faceDescriptor, existingUser.faceDescriptor);
       if (distance < 0.45) {
-        return res.status(400).json({
-          message: 'Face already registered.'
-        });
+        return res.status(400).json({ message: 'Face already registered.' });
       }
     }
 
@@ -91,7 +98,7 @@ router.post('/signup', async (req, res) => {
   }
 });
 
-// ── LOGIN (FIXED) ────────────────────────────
+// ── LOGIN (FIXED + API EMAIL) ────────────────────────────
 router.post('/login', async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -114,27 +121,15 @@ router.post('/login', async (req, res) => {
       expiry: Date.now() + 5 * 60 * 1000
     };
 
-    // ✅ Send email (SAFE — won’t crash login)
-    try {
-      await transporter.sendMail({
-        from: process.env.EMAIL_USER,
-        to: email,
-        subject: 'Your Voting System OTP',
-        text: `Your OTP is: ${otp}. It expires in 5 minutes.`
-      });
-      console.log("OTP email sent ✅");
-    } catch (err) {
-      console.error("EMAIL ERROR (ignored):", err.message);
-    }
+    // ✅ Send OTP (non-blocking)
+    sendOTP(email, otp);
 
-    // ✅ Always return success
+    // ✅ Always success
     res.json({ message: 'OTP sent to your email.' });
 
   } catch (err) {
     console.error('LOGIN ERROR:', err);
-    res.status(500).json({
-      message: 'Server error during login.'
-    });
+    res.status(500).json({ message: 'Server error during login.' });
   }
 });
 
